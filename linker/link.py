@@ -1,45 +1,94 @@
-"""Linker orchestrator.
+"""Orchestrator for the entity-linking pipeline."""
 
-Wires candidates() -> disambiguate() into one pass over the NER spans of
-a document, producing one LinkResult per span.
-"""
 from linker.candidates import candidates
 from linker.disambiguate import disambiguate
-from linker.types import LinkResult
 
 
-def link(
-    driver,
-    doc_id: str,
-    text: str,
-    ner_spans: list[tuple[int, int, str, str]],
-) -> list[LinkResult]:
-    """Orchestrate the linker pipeline for one document.
+class LinkResult:
+    """Structured record for one resolved NER span."""
 
-    Args:
-      driver: an open neo4j.GraphDatabase driver.
-      doc_id: identifier of this document (propagated into every LinkResult).
-      text: the document text (currently unused inside the function; reserved
-        for future context features — keep the parameter in the signature
-        because the Integration repo calls link() with it).
-      ner_spans: a list of (start, end, surface, ner_label) tuples in
-        document order.
+    def __init__(
+        self,
+        doc_id: str,
+        start: int,
+        end: int,
+        surface: str,
+        predicted_node_id: str | None,
+        predicted_type_label: str | None,
+        reason: str,
+    ):
+        self.doc_id = doc_id
+        self.start = start
+        self.end = end
+        self.surface = surface
+        self.predicted_node_id = predicted_node_id
+        self.predicted_type_label = predicted_type_label
+        self.reason = reason
 
-    Returns: list[LinkResult], one per input span, in the same order.
+    def __repr__(self) -> str:
+        return (
+            f"LinkResult({self.surface!r} -> {self.predicted_node_id}, "
+            f"type={self.predicted_type_label}, reason={self.reason})"
+        )
 
-    Iterate in document order so that doc_resolved grows monotonically and
-    the co-occurrence signal builds up as the document is walked.
+
+def link(driver, doc_id: str, text: str, ner_spans: list[tuple]) -> list[LinkResult]:
+    """Orchestrate candidate generation and disambiguation across NER spans.
+
+    Iterate ner_spans in document order so that doc_resolved grows monotonically.
     """
-    # TODO:
-    # 1. Initialize results = [] and doc_resolved = [].
-    # 2. For each (start, end, surface, ner_label) in ner_spans (in order):
-    #      a. Call candidates(driver, surface).
-    #      b. Call disambiguate(driver, candidates_list, ner_label, doc_resolved).
-    #      c. Construct a LinkResult (predicted_node_id/predicted_type_label
-    #         from the chosen candidate dict, or None on NIL).
-    #      d. Append it to results AND to doc_resolved.
-    # 3. Return results.
-    raise NotImplementedError(
-        "link() is not yet implemented — orchestrate candidates -> disambiguate "
-        "per the Lab guide."
-    )
+    output_results = []
+
+    for span in ner_spans:
+        start, end, surface, ner_label = span
+
+        cands = candidates(driver, surface)
+
+        if not cands:
+            result = LinkResult(
+                doc_id=doc_id,
+                start=start,
+                end=end,
+                surface=surface,
+                predicted_node_id=None,
+                predicted_type_label=None,
+                reason="nil-no-candidates",
+            )
+        elif len(cands) == 1:
+            result = LinkResult(
+                doc_id=doc_id,
+                start=start,
+                end=end,
+                surface=surface,
+                predicted_node_id=cands[0]["id"],
+                predicted_type_label=cands[0]["labels"][0],
+                reason="resolved-unique",
+            )
+        else:
+            chosen_cand, reason_token = disambiguate(
+                driver, cands, ner_label, output_results
+            )
+            if chosen_cand:
+                result = LinkResult(
+                    doc_id=doc_id,
+                    start=start,
+                    end=end,
+                    surface=surface,
+                    predicted_node_id=chosen_cand["id"],
+                    predicted_type_label=chosen_cand["labels"][0],
+                    reason=reason_token,
+                )
+            else:
+                result = LinkResult(
+                    doc_id=doc_id,
+                    start=start,
+                    end=end,
+                    surface=surface,
+                    predicted_node_id=None,
+                    predicted_type_label=None,
+                    reason=reason_token,
+                )
+
+        output_results.append(result)
+
+    return output_results
