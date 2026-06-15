@@ -23,15 +23,81 @@ def score(predictions: list[LinkResult], gold: list[GoldSpan]) -> dict:
 
     Returns {'precision': float, 'recall': float, 'f1': float}.
     """
-    # TODO:
-    # 1. Build a gold-span index keyed by (doc_id, start, end) for fast lookup.
-    # 2. Filter predictions to the gold span set per the methodology.
-    # 3. For each doc_id in gold, accumulate TP / FP / FN per the rules above
-    #    (TN-NIL is informational only — not in P or R).
-    # 4. Compute per-doc P, R, F1 (with 0/0 convention: P=R=F1=0 when the
-    #    denominator is 0; skip docs with no gold spans entirely).
-    # 5. Macro-average the per-doc metrics; return the dict.
-    raise NotImplementedError(
-        "score() is not yet implemented — implement the triple-stated "
-        "methodology described in this docstring."
-    )
+    gold_by_doc = {}
+    for g in gold:
+        gold_by_doc.setdefault(g.doc_id, []).append(g)
+
+    pred_by_doc = {}
+    for p in predictions:
+        pred_by_doc.setdefault(p.doc_id, []).append(p)
+
+    doc_precisions = []
+    doc_recalls = []
+    doc_f1s = []
+
+    for doc_id, doc_gold in gold_by_doc.items():
+        if not doc_gold:
+            continue
+
+        gold_map = {(g.start, g.end): g for g in doc_gold}
+        doc_preds = pred_by_doc.get(doc_id, [])
+        
+        pred_map = {}
+        for p in doc_preds:
+            if (p.start, p.end) in gold_map:
+                pred_map[(p.start, p.end)] = p
+
+        tp = 0
+        fp = 0
+        fn = 0
+
+        for (start, end), g in gold_map.items():
+            p = pred_map.get((start, end))
+
+            gold_id = g.gold_node_id
+            gold_type = g.gold_type_label
+            
+            pred_id = p.predicted_node_id if p else None
+            pred_type = p.predicted_type_label if p else None
+
+            gold_is_nil = (gold_id is None)
+            pred_is_nil = (pred_id is None)
+
+            if not gold_is_nil and not pred_is_nil:
+                if pred_id == gold_id and pred_type == gold_type:
+                    tp += 1
+                else:
+                    fp += 1
+                    fn += 1
+            elif not gold_is_nil and pred_is_nil:
+                fn += 1
+            elif gold_is_nil and not pred_is_nil:
+                fp += 1
+
+        if (tp + fp) > 0:
+            p_doc = tp / (tp + fp)
+        else:
+            p_doc = 0.0
+
+        if (tp + fn) > 0:
+            r_doc = tp / (tp + fn)
+        else:
+            r_doc = 0.0
+
+        if (p_doc + r_doc) > 0:
+            f1_doc = (2 * p_doc * r_doc) / (p_doc + r_doc)
+        else:
+            f1_doc = 0.0
+
+        doc_precisions.append(p_doc)
+        doc_recalls.append(r_doc)
+        doc_f1s.append(f1_doc)
+
+    if not doc_precisions:
+        return {"precision": 0.0, "recall": 0.0, "f1": 0.0}
+
+    macro_p = sum(doc_precisions) / len(doc_precisions)
+    macro_r = sum(doc_recalls) / len(doc_recalls)
+    macro_f1 = sum(doc_f1s) / len(doc_f1s)
+
+    return {"precision": macro_p, "recall": macro_r, "f1": macro_f1}
